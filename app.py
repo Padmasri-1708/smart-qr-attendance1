@@ -1,7 +1,8 @@
 import os
 
 from flask import Flask, render_template, request, redirect, session
-import mysql.connector
+import psycopg2
+from psycopg2.extras import RealDictCursor
 
 from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
@@ -13,34 +14,30 @@ app = Flask(__name__)
 
 app.secret_key = "smart_qr_attendance_secret"
 
-
-# =====================================================
-# INDIA TIMEZONE
-# =====================================================
-
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
 
 # =====================================================
-# AIVEN MYSQL CONNECTION
+# AIVEN POSTGRESQL CONNECTION
 # =====================================================
 
-db = mysql.connector.connect(
-    host=os.environ.get("AIVEN_HOST"),
-    port=int(os.environ.get("AIVEN_PORT", "20098")),
-    user=os.environ.get("AIVEN_USER"),
-    password=os.environ.get("AIVEN_PASSWORD"),
-    database="attendance_db"
+db = psycopg2.connect(
+    host=os.environ.get("PGHOST") or os.environ.get("AIVEN_PG_HOST"),
+    port=int(os.environ.get("PGPORT") or os.environ.get("AIVEN_PG_PORT", "20098")),
+    user=os.environ.get("PGUSER") or os.environ.get("AIVEN_PG_USER"),
+    password=os.environ.get("PGPASSWORD") or os.environ.get("AIVEN_PG_PASSWORD"),
+    dbname=os.environ.get("PGDATABASE") or os.environ.get("AIVEN_PG_DATABASE", "defaultdb"),
+    sslmode="require",
+    connect_timeout=15
 )
 
 
 # =====================================================
-# HOME / ADMIN LOGIN PAGE
+# HOME
 # =====================================================
 
 @app.route("/")
 def home():
-
     return render_template("admin_login.html")
 
 
@@ -54,7 +51,7 @@ def admin_login():
     username = request.form["username"]
     password = request.form["password"]
 
-    cursor = db.cursor(dictionary=True)
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
     cursor.execute(
         """
@@ -66,14 +63,11 @@ def admin_login():
     )
 
     admin = cursor.fetchone()
-
     cursor.close()
 
     if admin:
-
         session["admin_logged_in"] = True
         session["admin_username"] = username
-
         return redirect("/dashboard")
 
     return render_template(
@@ -92,28 +86,18 @@ def dashboard():
     if "admin_logged_in" not in session:
         return redirect("/")
 
-    cursor = db.cursor(dictionary=True)
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
-    # TOTAL STUDENTS
-    cursor.execute(
-        """
+    cursor.execute("""
         SELECT COUNT(*) AS total
         FROM students
-        """
-    )
+    """)
 
     total_students = cursor.fetchone()["total"]
-
-
-    # =================================================
-    # INDIA TODAY
-    # =================================================
 
     india_now = datetime.now(timezone.utc).astimezone(INDIA_TZ)
     today = india_now.date()
 
-
-    # PRESENT TODAY
     cursor.execute(
         """
         SELECT COUNT(*) AS total
@@ -124,13 +108,8 @@ def dashboard():
     )
 
     present_today = cursor.fetchone()["total"]
-
-
-    # ABSENT TODAY
     absent_today = total_students - present_today
 
-
-    # PRESENT STUDENTS TODAY
     cursor.execute(
         """
         SELECT
@@ -142,14 +121,10 @@ def dashboard():
             attendance.attendance_date,
             attendance.attendance_time,
             attendance.status
-
         FROM attendance
-
         JOIN students
         ON attendance.student_id = students.id
-
         WHERE attendance.attendance_date = %s
-
         ORDER BY attendance.attendance_time DESC
         """,
         (today,)
@@ -157,8 +132,6 @@ def dashboard():
 
     records = cursor.fetchall()
 
-
-    # ABSENT STUDENTS TODAY
     cursor.execute(
         """
         SELECT
@@ -166,24 +139,18 @@ def dashboard():
             students.name,
             students.department,
             students.year
-
         FROM students
-
         LEFT JOIN attendance
         ON students.id = attendance.student_id
         AND attendance.attendance_date = %s
-
         WHERE attendance.student_id IS NULL
-
         ORDER BY students.roll_no ASC
         """,
         (today,)
     )
 
     absent_students = cursor.fetchall()
-
     cursor.close()
-
 
     return render_template(
         "dashboard.html",
@@ -205,7 +172,7 @@ def students():
     if "admin_logged_in" not in session:
         return redirect("/")
 
-    cursor = db.cursor(dictionary=True)
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
     cursor.execute(
         """
@@ -216,15 +183,12 @@ def students():
             username,
             department,
             year
-
         FROM students
-
         ORDER BY roll_no ASC
         """
     )
 
     students_list = cursor.fetchall()
-
     cursor.close()
 
     return render_template(
@@ -243,9 +207,7 @@ def register():
     if "admin_logged_in" not in session:
         return redirect("/")
 
-    return render_template(
-        "register_student.html"
-    )
+    return render_template("register_student.html")
 
 
 # =====================================================
@@ -278,16 +240,7 @@ def register_student():
             department,
             year
         )
-
-        VALUES
-        (
-            %s,
-            %s,
-            %s,
-            %s,
-            %s,
-            %s
-        )
+        VALUES (%s, %s, %s, %s, %s, %s)
         """,
         (
             roll_no,
@@ -300,7 +253,6 @@ def register_student():
     )
 
     db.commit()
-
     cursor.close()
 
     return "Student Registered Successfully!"
@@ -312,10 +264,7 @@ def register_student():
 
 @app.route("/student")
 def student():
-
-    return render_template(
-        "student_login.html"
-    )
+    return render_template("student_login.html")
 
 
 # =====================================================
@@ -328,7 +277,7 @@ def student_login():
     username = request.form["username"]
     password = request.form["password"]
 
-    cursor = db.cursor(dictionary=True)
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
     cursor.execute(
         """
@@ -337,14 +286,10 @@ def student_login():
         WHERE username=%s
         AND password=%s
         """,
-        (
-            username,
-            password
-        )
+        (username, password)
     )
 
     student_data = cursor.fetchone()
-
     cursor.close()
 
     if student_data:
@@ -371,14 +316,7 @@ def generate_qr():
     if "admin_logged_in" not in session:
         return redirect("/")
 
-    # =================================================
-    # GET CURRENT INDIA TIME
-    # UTC → IST
-    # =================================================
-
-    now = datetime.now(timezone.utc).astimezone(
-        ZoneInfo("Asia/Kolkata")
-    )
+    now = datetime.now(timezone.utc).astimezone(INDIA_TZ)
 
     qr_data = (
         "https://smart-qr-attendance1-3.onrender.com"
@@ -419,104 +357,60 @@ def scan_qr():
 def mark_attendance():
 
     if "student_id" not in session:
-
         return {
             "success": False,
             "message": "Student login required!"
         }, 401
 
-
     data = request.get_json()
 
     if not data:
-
         return {
             "success": False,
             "message": "Location data not received!"
         }
 
-
     latitude = data.get("latitude")
     longitude = data.get("longitude")
 
-
     if latitude is None or longitude is None:
-
         return {
             "success": False,
             "message": "Location not received!"
         }
 
-
-    # =================================================
-    # CURRENT INDIA DATE AND TIME
-    # UTC → IST
-    # =================================================
-
-    now = datetime.now(timezone.utc).astimezone(
-        INDIA_TZ
-    )
+    now = datetime.now(timezone.utc).astimezone(INDIA_TZ)
 
     current_date = now.date()
     current_time = now.time()
 
-    display_date = now.strftime(
-        "%d-%m-%Y"
-    )
+    display_date = now.strftime("%d-%m-%Y")
+    display_time = now.strftime("%I:%M %p")
 
-    display_time = now.strftime(
-        "%I:%M %p"
-    )
-
-
-    # =================================================
     # ATTENDANCE TIME
-    # 8:10 AM TO 11:00 PM
-    # =================================================
-
     class_start = time(8, 10)
     class_end = time(23, 0)
 
-
-    if not (
-        class_start
-        <= current_time
-        <= class_end
-    ):
-
+    if not (class_start <= current_time <= class_end):
         return {
             "success": False,
-            "message":
-                "Attendance time has expired!"
+            "message": "Attendance time has expired!"
         }
 
-
-    # =================================================
     # COLLEGE LOCATION
-    # =================================================
-
     COLLEGE_LAT = 12.671705
     COLLEGE_LON = 77.965916
 
     ALLOWED_RADIUS = 200
 
-
-    # =================================================
     # DISTANCE CALCULATION
-    # =================================================
-
     R = 6371000
 
     lat1 = radians(COLLEGE_LAT)
     lat2 = radians(float(latitude))
 
-    delta_lat = radians(
-        float(latitude) - COLLEGE_LAT
-    )
-
-    delta_lon = radians(
-        float(longitude) - COLLEGE_LON
-    )
+    delta_lat = radians(float(latitude) - COLLEGE_LAT)
+    delta_lon = radians(float(longitude) - COLLEGE_LON)
 
     a = (
         sin(delta_lat / 2) ** 2
@@ -533,43 +427,21 @@ def mark_attendance():
         sqrt(1 - a)
     )
 
-    distance = R * c
+    distance = round(R * c, 2)
 
-    distance = round(
-        distance,
-        2
-    )
-
-
-    # =================================================
     # LOCATION VALIDATION
-    # =================================================
-
     if distance > ALLOWED_RADIUS:
-
         return {
             "success": False,
-            "message":
-                "You are outside the college location!",
+            "message": "You are outside the college location!",
             "distance": distance
         }
 
-
-    # =================================================
-    # DATABASE
-    # =================================================
-
     student_id = session["student_id"]
 
-    cursor = db.cursor(
-        dictionary=True
-    )
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
-
-    # =================================================
     # CHECK ALREADY ATTENDED TODAY
-    # =================================================
-
     cursor.execute(
         """
         SELECT *
@@ -577,32 +449,22 @@ def mark_attendance():
         WHERE student_id=%s
         AND attendance_date=%s
         """,
-        (
-            student_id,
-            current_date
-        )
+        (student_id, current_date)
     )
 
     existing = cursor.fetchone()
 
-
     if existing:
-
         cursor.close()
 
         return {
             "success": False,
-            "message":
-                "Attendance already marked today!",
+            "message": "Attendance already marked today!",
             "distance": distance,
             "time": display_time
         }
 
-
-    # =================================================
     # INSERT ATTENDANCE
-    # =================================================
-
     cursor.execute(
         """
         INSERT INTO attendance
@@ -612,14 +474,7 @@ def mark_attendance():
             attendance_time,
             status
         )
-
-        VALUES
-        (
-            %s,
-            %s,
-            %s,
-            %s
-        )
+        VALUES (%s, %s, %s, %s)
         """,
         (
             student_id,
@@ -630,18 +485,11 @@ def mark_attendance():
     )
 
     db.commit()
-
     cursor.close()
-
-
-    # =================================================
-    # SUCCESS RESPONSE
-    # =================================================
 
     return {
         "success": True,
-        "message":
-            "Attendance marked successfully!",
+        "message": "Attendance marked successfully!",
         "date": display_date,
         "time": display_time,
         "distance": distance
@@ -658,30 +506,22 @@ def attendance():
     if "admin_logged_in" not in session:
         return redirect("/")
 
-    cursor = db.cursor(
-        dictionary=True
-    )
+    cursor = db.cursor(cursor_factory=RealDictCursor)
 
     cursor.execute(
         """
         SELECT
-
             attendance.id,
-
             students.roll_no,
             students.name,
             students.department,
             students.year,
-
             attendance.attendance_date,
             attendance.attendance_time,
             attendance.status
-
         FROM attendance
-
         JOIN students
         ON attendance.student_id = students.id
-
         ORDER BY
             attendance.attendance_date DESC,
             attendance.attendance_time DESC
@@ -689,7 +529,6 @@ def attendance():
     )
 
     records = cursor.fetchall()
-
     cursor.close()
 
     return render_template(
@@ -705,30 +544,14 @@ def attendance():
 @app.route("/time_test")
 def time_test():
 
-    utc_now = datetime.now(
-        timezone.utc
-    )
-
-    india_now = utc_now.astimezone(
-        ZoneInfo("Asia/Kolkata")
-    )
+    utc_now = datetime.now(timezone.utc)
+    india_now = utc_now.astimezone(INDIA_TZ)
 
     return {
-        "UTC": utc_now.strftime(
-            "%d-%m-%Y %I:%M:%S %p"
-        ),
-
-        "INDIA_TIME": india_now.strftime(
-            "%d-%m-%Y %I:%M:%S %p"
-        ),
-
-        "TIMEZONE": str(
-            india_now.tzinfo
-        ),
-
-        "UTC_OFFSET": str(
-            india_now.utcoffset()
-        )
+        "UTC": utc_now.strftime("%d-%m-%Y %I:%M:%S %p"),
+        "INDIA_TIME": india_now.strftime("%d-%m-%Y %I:%M:%S %p"),
+        "TIMEZONE": str(india_now.tzinfo),
+        "UTC_OFFSET": str(india_now.utcoffset())
     }
 
 
@@ -740,7 +563,6 @@ def time_test():
 def logout():
 
     session.clear()
-
     return redirect("/")
 
 
@@ -752,11 +574,6 @@ if __name__ == "__main__":
 
     app.run(
         host="0.0.0.0",
-        port=int(
-            os.environ.get(
-                "PORT",
-                5000
-            )
-        ),
+        port=int(os.environ.get("PORT", 5000)),
         debug=False
     )
