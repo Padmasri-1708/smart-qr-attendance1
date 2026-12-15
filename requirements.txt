@@ -1,3 +1,8 @@
 Flask
+<<<<<<< HEAD
 psycopg2-binary
 gunicorn
+=======
+mysql-connector-python
+gunicorn
+>>>>>>> 361ebbc78b1c5e98f98ff72b19889cad2eefaa6d
